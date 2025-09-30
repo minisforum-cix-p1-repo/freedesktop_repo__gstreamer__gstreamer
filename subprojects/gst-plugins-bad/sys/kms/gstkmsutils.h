@@ -41,6 +41,7 @@ void           gst_video_calculate_device_ratio (guint dev_width,
 						 guint dev_height_mm,
 						 guint * dpy_par_n,
 						 guint * dpy_par_d);
+guint64        gst_drm_modifier_afbc (void);
 
 G_END_DECLS
 

@@ -36,13 +36,13 @@ v4l2_profile_from_string (const gchar * profile)
   gint v4l2_profile = -1;
 
   if (g_str_equal (profile, "0"))
-    v4l2_profile = 0;
+    v4l2_profile = V4L2_MPEG_VIDEO_VP9_PROFILE_0;
   else if (g_str_equal (profile, "1"))
-    v4l2_profile = 1;
+    v4l2_profile = V4L2_MPEG_VIDEO_VP9_PROFILE_1;
   else if (g_str_equal (profile, "2"))
-    v4l2_profile = 2;
+    v4l2_profile = V4L2_MPEG_VIDEO_VP9_PROFILE_2;
   else if (g_str_equal (profile, "3"))
-    v4l2_profile = 3;
+    v4l2_profile = V4L2_MPEG_VIDEO_VP9_PROFILE_3;
   else
     GST_WARNING ("Unsupported profile string '%s'", profile);
 
@@ -53,13 +53,13 @@ static const gchar *
 v4l2_profile_to_string (gint v4l2_profile)
 {
   switch (v4l2_profile) {
-    case 0:
+    case V4L2_MPEG_VIDEO_VP9_PROFILE_0:
       return "0";
-    case 1:
+    case V4L2_MPEG_VIDEO_VP9_PROFILE_1:
       return "1";
-    case 2:
+    case V4L2_MPEG_VIDEO_VP9_PROFILE_2:
       return "2";
-    case 3:
+    case V4L2_MPEG_VIDEO_VP9_PROFILE_3:
       return "3";
     default:
       GST_WARNING ("Unsupported V4L2 profile %i", v4l2_profile);
@@ -75,7 +75,7 @@ gst_v4l2_vp9_get_codec (void)
   static GstV4l2Codec *codec = NULL;
   if (g_once_init_enter (&codec)) {
     static GstV4l2Codec c;
-    c.profile_cid = V4L2_CID_MPEG_VIDEO_VPX_PROFILE;
+    c.profile_cid = V4L2_CID_MPEG_VIDEO_VP9_PROFILE;
     c.profile_to_string = v4l2_profile_to_string;
     c.profile_from_string = v4l2_profile_from_string;
     g_once_init_leave (&codec, &c);

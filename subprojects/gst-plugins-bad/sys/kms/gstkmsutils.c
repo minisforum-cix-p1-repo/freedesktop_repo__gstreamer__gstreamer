@@ -82,6 +82,10 @@ static const struct
   DEF_FMT (RGB565, RGB16),
   DEF_FMT (BGR565, BGR16),
 
+  /* AFBC */
+  DEF_FMT (YUV420_8BIT, YUV420_AFBC_8),
+  DEF_FMT (YUV420_10BIT, YUV420_AFBC_10),
+
 #undef DEF_FMT
 };
 /* *INDENT-ON* */
@@ -126,9 +130,11 @@ gst_drm_bpp_from_drm (guint32 drmfmt)
     case DRM_FORMAT_NV16:
     case DRM_FORMAT_NV61:
     case DRM_FORMAT_NV24:
+    case DRM_FORMAT_YUV420_8BIT:
       bpp = 8;
       break;
     case DRM_FORMAT_P010:
+    case DRM_FORMAT_YUV420_10BIT:
       bpp = 10;
       break;
     case DRM_FORMAT_UYVY:
@@ -164,6 +170,8 @@ gst_drm_height_from_drm (guint32 drmfmt, guint32 height)
     case DRM_FORMAT_NV21:
     case DRM_FORMAT_P010:
     case DRM_FORMAT_P016:
+    case DRM_FORMAT_YUV420_8BIT:
+    case DRM_FORMAT_YUV420_10BIT:
       ret = height * 3 / 2;
       break;
     case DRM_FORMAT_NV16:
@@ -264,4 +272,10 @@ gst_video_calculate_device_ratio (guint dev_width, guint dev_height,
 
   if (dpy_par_d)
     *dpy_par_d = device_par_map[index][windex ^ 1];
+}
+
+guint64
+gst_drm_modifier_afbc (void)
+{
+  return DRM_FORMAT_MOD_ARM_AFBC (AFBC_FORMAT_MOD_BLOCK_SIZE_16x16);
 }

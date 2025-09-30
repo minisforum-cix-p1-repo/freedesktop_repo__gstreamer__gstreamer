@@ -41,6 +41,7 @@ subprojects/*/
 !subprojects/gst-plugins-base
 !subprojects/gst-plugins-good
 !subprojects/gst-plugins-ugly
+!subprojects/gst-plugins-cix
 !subprojects/gst-python
 !subprojects/gstreamer
 !subprojects/gstreamer-sharp

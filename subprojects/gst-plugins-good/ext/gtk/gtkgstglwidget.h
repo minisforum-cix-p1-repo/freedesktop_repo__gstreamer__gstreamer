@@ -50,6 +50,8 @@ struct _GtkGstGLWidget
 {
   /* <private> */
   GtkGstBaseWidget base;
+  GstGLTextureTarget target;
+  GstGLTextureTarget old_target;
 
   GtkGstGLWidgetPrivate   *priv;
 };

@@ -7007,6 +7007,8 @@ typedef struct
  { fourcc, {GST_VIDEO_FORMAT_ ##name, G_STRINGIFY(name), desc, GST_VIDEO_FORMAT_FLAG_YUV | GST_VIDEO_FORMAT_FLAG_COMPLEX | GST_VIDEO_FORMAT_FLAG_TILED, depth, pstride, plane, offs, sub, pack, tile } }
 #define MAKE_YUV_ST_FORMAT(name, desc, fourcc, depth, pstride, plane, offs, sub, pack, tile) \
  { fourcc, {GST_VIDEO_FORMAT_ ##name, G_STRINGIFY(name), desc, GST_VIDEO_FORMAT_FLAG_YUV | GST_VIDEO_FORMAT_FLAG_COMPLEX | GST_VIDEO_FORMAT_FLAG_TILED | GST_VIDEO_FORMAT_FLAG_SUBTILES, depth, pstride, plane, offs, sub, pack, tile } }
+#define MAKE_YUV_AFBC_FORMAT(name, desc, fourcc, depth, pstride, plane, offs, sub) \
+ { fourcc, {GST_VIDEO_FORMAT_ ##name, G_STRINGIFY(name), desc, GST_VIDEO_FORMAT_FLAG_YUV | GST_VIDEO_FORMAT_FLAG_COMPLEX | GST_VIDEO_FORMAT_FLAG_AFBC, depth, pstride, plane, offs, sub } }
 
 #define MAKE_RGB_FORMAT(name, desc, depth, pstride, plane, offs, sub, pack) \
  { 0x00000000, {GST_VIDEO_FORMAT_ ##name, G_STRINGIFY(name), desc, GST_VIDEO_FORMAT_FLAG_RGB, depth, pstride, plane, offs, sub, pack } }
@@ -7293,6 +7295,18 @@ static const VideoFormat formats[] = {
   MAKE_YUV_T_FORMAT (NV12_10BE_8L128, "raw video",
       GST_MAKE_FOURCC ('N', 'T', '1', '2'), DPTH10_10_10, PSTR0, PLANE011,
       OFFS001, SUB420, PACK_NV12_10BE_8L128, TILE_10bit_8x128 (LINEAR)),
+  MAKE_YUV_AFBC_FORMAT (YUV420_AFBC_8, "raw video",
+      GST_MAKE_FOURCC ('Y', '0', 'A', '8'), DPTH8, PSTR1, PLANE0,
+      OFFS0, SUB420),
+  MAKE_YUV_AFBC_FORMAT (YUV420_AFBC_10, "raw video",
+      GST_MAKE_FOURCC ('Y', '0', 'A', 'A'), DPTH10, PSTR2, PLANE0,
+      OFFS0, SUB420),
+  MAKE_YUV_AFBC_FORMAT (YUV422_AFBC_8, "raw video",
+      GST_MAKE_FOURCC ('Y', '2', 'A', '8'), DPTH8, PSTR1, PLANE0,
+      OFFS0, SUB422),
+  MAKE_YUV_AFBC_FORMAT (YUV422_AFBC_10, "raw video",
+      GST_MAKE_FOURCC ('Y', '2', 'A', 'A'), DPTH10, PSTR2, PLANE0,
+      OFFS0, SUB422),
 };
 
 G_GNUC_END_IGNORE_DEPRECATIONS;

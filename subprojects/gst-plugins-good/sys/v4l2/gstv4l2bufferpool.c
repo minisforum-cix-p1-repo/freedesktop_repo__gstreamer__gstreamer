@@ -35,6 +35,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "mvx-v4l2-controls.h"
 #include "gst/video/video.h"
 #include "gst/video/gstvideometa.h"
 #include "gst/video/gstvideopool.h"
@@ -142,8 +143,8 @@ gst_v4l2_buffer_pool_copy_buffer (GstV4l2BufferPool * pool, GstBuffer * dest,
 
   GST_LOG_OBJECT (pool, "copying buffer");
 
-  if (finfo && (finfo->format != GST_VIDEO_FORMAT_UNKNOWN &&
-          finfo->format != GST_VIDEO_FORMAT_ENCODED)) {
+  if (finfo && (GST_VIDEO_FORMAT_INFO_IS_VALID_RAW (finfo) &&
+          !GST_VIDEO_FORMAT_INFO_IS_AFBC (finfo))) {
     GstVideoFrame src_frame, dest_frame;
 
     GST_DEBUG_OBJECT (pool, "copy video frame");
@@ -435,6 +436,52 @@ done:
   return ret;
 }
 
+static void
+gst_v4l2_buffer_pool_add_crop_meta (GstV4l2BufferPool * pool,
+    GstBuffer * buffer)
+{
+  GstV4l2Object *obj = pool->obj;
+
+  if (obj->type == V4L2_BUF_TYPE_VIDEO_CAPTURE ||
+      obj->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
+    guint32 pixelformat = obj->fmtdesc->pixelformat;
+    if (pixelformat == V4L2_PIX_FMT_YUV420_AFBC_8 ||
+        pixelformat == V4L2_PIX_FMT_YUV420_AFBC_10 ||
+        pixelformat == V4L2_PIX_FMT_YUV422_AFBC_8 ||
+        pixelformat == V4L2_PIX_FMT_YUV422_AFBC_10) {
+      GstVideoCropMeta *crop_meta;
+      struct v4l2_selection sel;
+      struct v4l2_crop crop;
+      struct v4l2_rect *r = NULL;
+      /* Use the default compose rectangle */
+      memset (&sel, 0, sizeof (struct v4l2_selection));
+      sel.type = obj->type;
+      sel.target = V4L2_SEL_TGT_COMPOSE;
+      if (obj->ioctl (obj->video_fd, VIDIOC_G_SELECTION, &sel) >= 0) {
+        r = &sel.r;
+      } else {
+        /* For ancient kernels, fall back to G_CROP */
+        crop.type = obj->type;
+        if (obj->ioctl (obj->video_fd, VIDIOC_G_CROP, &crop) >= 0) {
+          r = &crop.c;
+        }
+      }
+
+      if (r) {
+        crop_meta = gst_buffer_add_video_crop_meta (buffer);
+        crop_meta->x = r->left;
+        crop_meta->y = r->top;
+        crop_meta->width = r->width;
+        crop_meta->height = r->height;
+        GST_DEBUG_OBJECT (pool, "crop meta (%d, %d) %dx%d", crop_meta->x,
+            crop_meta->y, crop_meta->width, crop_meta->height);
+      }
+    }
+  }
+
+  return;
+}
+
 static GstFlowReturn
 gst_v4l2_buffer_pool_alloc_buffer (GstBufferPool * bpool, GstBuffer ** buffer,
     GstBufferPoolAcquireParams * params)
@@ -497,6 +544,8 @@ gst_v4l2_buffer_pool_alloc_buffer (GstBufferPool * bpool, GstBuffer ** buffer,
     if (videometa)
       gst_video_meta_set_alignment (videometa, obj->align);
   }
+
+  gst_v4l2_buffer_pool_add_crop_meta (pool, newbuf);
 
   *buffer = newbuf;
 
@@ -722,6 +771,7 @@ gst_v4l2_buffer_pool_streamoff (GstV4l2BufferPool * pool)
   GstBufferPoolClass *pclass = GST_BUFFER_POOL_CLASS (parent_class);
   GstV4l2Object *obj = pool->obj;
   gint i;
+  gint buffer_state[VIDEO_MAX_FRAME];
 
   if (!pool->streaming)
     return;
@@ -731,10 +781,17 @@ gst_v4l2_buffer_pool_streamoff (GstV4l2BufferPool * pool)
     case GST_V4L2_IO_USERPTR:
     case GST_V4L2_IO_DMABUF:
     case GST_V4L2_IO_DMABUF_IMPORT:
+      GST_OBJECT_LOCK (pool);
 
       if (obj->ioctl (pool->video_fd, VIDIOC_STREAMOFF, &obj->type) < 0)
         GST_WARNING_OBJECT (pool, "STREAMOFF failed with errno %d (%s)",
             errno, g_strerror (errno));
+      for (i = 0; i < VIDEO_MAX_FRAME; i++) {
+        buffer_state[i] =
+          g_atomic_int_and (&pool->buffer_state[i], ~BUFFER_STATE_QUEUED);
+      }
+
+      GST_OBJECT_UNLOCK (pool);
 
       pool->streaming = FALSE;
 
@@ -748,15 +805,13 @@ gst_v4l2_buffer_pool_streamoff (GstV4l2BufferPool * pool)
   }
 
   for (i = 0; i < VIDEO_MAX_FRAME; i++) {
-    gint old_buffer_state =
-        g_atomic_int_and (&pool->buffer_state[i], ~BUFFER_STATE_QUEUED);
-    if ((old_buffer_state & BUFFER_STATE_QUEUED) && pool->buffers[i]) {
+    if ((buffer_state[i] & BUFFER_STATE_QUEUED) && pool->buffers[i]) {
       GstBuffer *buffer = pool->buffers[i];
       GstBufferPool *bpool = GST_BUFFER_POOL (pool);
 
       pool->buffers[i] = NULL;
 
-      if (!(old_buffer_state & BUFFER_STATE_OUTSTANDING)) {
+      if (!(buffer_state[i] & BUFFER_STATE_OUTSTANDING)) {
         if (V4L2_TYPE_IS_OUTPUT (pool->obj->type))
           gst_v4l2_buffer_pool_complete_release_buffer (bpool, buffer, FALSE);
 
@@ -1221,14 +1276,6 @@ gst_v4l2_buffer_pool_qbuf (GstV4l2BufferPool * pool, GstBuffer * buf,
 
   index = group->buffer.index;
 
-  old_buffer_state =
-      g_atomic_int_or (&pool->buffer_state[index], BUFFER_STATE_QUEUED);
-  if (old_buffer_state & BUFFER_STATE_QUEUED)
-    goto already_queued;
-
-  GST_LOG_OBJECT (pool, "queuing buffer %i, previous-state = %i", index,
-      old_buffer_state);
-
   if (V4L2_TYPE_IS_OUTPUT (obj->type)) {
     enum v4l2_field field;
 
@@ -1255,6 +1302,15 @@ gst_v4l2_buffer_pool_qbuf (GstV4l2BufferPool * pool, GstBuffer * buf,
   }
 
   GST_OBJECT_LOCK (pool);
+  old_buffer_state =
+      g_atomic_int_or (&pool->buffer_state[index], BUFFER_STATE_QUEUED);
+  if (old_buffer_state & BUFFER_STATE_QUEUED) {
+    GST_OBJECT_UNLOCK (pool);
+    goto already_queued;
+  }
+
+  GST_LOG_OBJECT (pool, "queuing buffer %i, previous-state = %i", index,
+      old_buffer_state);
 
   /* If the pool was orphaned, don't try to queue any returned buffers.
    * This is done with the objet lock in order to synchronize with
@@ -1329,15 +1385,21 @@ gst_v4l2_buffer_pool_dqbuf (GstV4l2BufferPool * pool, GstBuffer ** buffer,
 
   GST_LOG_OBJECT (pool, "dequeueing a buffer");
 
+  GST_OBJECT_LOCK (pool);
   res = gst_v4l2_allocator_dqbuf (pool->vallocator, &group);
-  if (res == GST_FLOW_EOS)
+  if (res == GST_FLOW_EOS) {
+    GST_OBJECT_UNLOCK (pool);
     goto eos;
-  if (res != GST_FLOW_OK)
+  }
+  if (res != GST_FLOW_OK) {
+    GST_OBJECT_UNLOCK (pool);
     goto dqbuf_failed;
+  }
 
   old_buffer_state =
       g_atomic_int_and (&pool->buffer_state[group->buffer.index],
       ~BUFFER_STATE_QUEUED);
+  GST_OBJECT_UNLOCK (pool);
   if (!(old_buffer_state & BUFFER_STATE_QUEUED))
     goto no_buffer;
 
@@ -1440,6 +1502,14 @@ gst_v4l2_buffer_pool_dqbuf (GstV4l2BufferPool * pool, GstBuffer ** buffer,
       } else {
         GST_BUFFER_FLAG_SET (outbuf, GST_VIDEO_BUFFER_FLAG_TFF);
       }
+      break;
+    case V4L2_FIELD_SEQ_TB:
+      GST_BUFFER_FLAG_SET (outbuf, GST_VIDEO_BUFFER_FLAG_INTERLACED);
+      GST_BUFFER_FLAG_SET (outbuf, GST_VIDEO_BUFFER_FLAG_TFF);
+      break;
+    case V4L2_FIELD_SEQ_BT:
+      GST_BUFFER_FLAG_SET (outbuf, GST_VIDEO_BUFFER_FLAG_INTERLACED);
+      GST_BUFFER_FLAG_UNSET (outbuf, GST_VIDEO_BUFFER_FLAG_TFF);
       break;
     default:
       GST_BUFFER_FLAG_UNSET (outbuf, GST_VIDEO_BUFFER_FLAG_INTERLACED);

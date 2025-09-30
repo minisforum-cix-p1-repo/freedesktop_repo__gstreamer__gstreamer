@@ -65,6 +65,9 @@ struct _GstV4l2VideoEnc
   gboolean active;
   gboolean processing;
   GstFlowReturn output_flow;
+  GMutex encoding_lock;
+  GCond encoding_cond;
+  gboolean encoding;
 
 };
 

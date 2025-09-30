@@ -274,6 +274,11 @@ gst_v4l2_video_enc_finish (GstVideoEncoder * encoder)
    * pushed from the src pad task thread */
   GST_VIDEO_ENCODER_STREAM_UNLOCK (encoder);
 
+  g_mutex_lock (&self->encoding_lock);
+  while (!self->encoding)
+    g_cond_wait (&self->encoding_cond, &self->encoding_lock);
+  g_mutex_unlock (&self->encoding_lock);
+
   if (gst_v4l2_encoder_cmd (self->v4l2capture, V4L2_ENC_CMD_STOP, 0)) {
     GstTask *task = encoder->srcpad->task;
 
@@ -659,6 +664,8 @@ gst_v4l2_video_enc_loop (GstVideoEncoder * encoder)
     ret = gst_v4l2_buffer_pool_process (cpool, &buffer, NULL);
     if (cpool)
       gst_object_unref (cpool);
+    self->encoding = TRUE;
+    g_cond_signal (&self->encoding_cond);
   }
   if (ret != GST_FLOW_OK)
     goto beach;
@@ -1100,6 +1107,10 @@ gst_v4l2_video_enc_finalize (GObject * object)
   gst_v4l2_object_destroy (self->v4l2output);
 
   G_OBJECT_CLASS (parent_class)->finalize (object);
+
+  g_mutex_clear (&self->encoding_lock);
+  g_cond_clear (&self->encoding_cond);
+  self->encoding = FALSE;
 }
 
 
@@ -1126,6 +1137,10 @@ gst_v4l2_video_enc_subinstance_init (GTypeInstance * instance, gpointer g_class)
       GST_OBJECT (GST_VIDEO_ENCODER_SRC_PAD (self)),
       V4L2_BUF_TYPE_VIDEO_CAPTURE, klass->default_device,
       gst_v4l2_get_input, gst_v4l2_set_input, NULL);
+
+  g_mutex_init (&self->encoding_lock);
+  g_cond_init (&self->encoding_cond);
+  self->encoding = FALSE;
 }
 
 static void

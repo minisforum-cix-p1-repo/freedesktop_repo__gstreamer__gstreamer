@@ -400,6 +400,11 @@ typedef enum {
    * Since: 1.22
    */
   GST_VIDEO_FORMAT_NV12_10BE_8L128,
+
+  GST_VIDEO_FORMAT_YUV420_AFBC_8,
+  GST_VIDEO_FORMAT_YUV420_AFBC_10,
+  GST_VIDEO_FORMAT_YUV422_AFBC_8,
+  GST_VIDEO_FORMAT_YUV422_AFBC_10,
 } GstVideoFormat;
 
 #define GST_VIDEO_MAX_PLANES 4
@@ -429,6 +434,7 @@ typedef struct _GstVideoFormatInfo GstVideoFormatInfo;
  *   in the last plane.
  * @GST_VIDEO_FORMAT_FLAG_SUBTILES: The tile size varies per plane
  *   according to the subsampling. (Since: 1.22)
+ * @GST_VIDEO_FORMAT_FLAG_AFBC: The video is in AFBC format
  *
  * The different video flags that a format info can have.
  */
@@ -450,7 +456,8 @@ typedef enum
    *
    * Since: 1.22
    */
-  GST_VIDEO_FORMAT_FLAG_SUBTILES = (1 << 9)
+  GST_VIDEO_FORMAT_FLAG_SUBTILES = (1 << 9),
+  GST_VIDEO_FORMAT_FLAG_AFBC     = (1 << 10)
 } GstVideoFormatFlags;
 
 /* YUV components */
@@ -662,6 +669,7 @@ struct _GstVideoFormatInfo {
 #define GST_VIDEO_FORMAT_INFO_HAS_PALETTE(info)  (((info)->flags & GST_VIDEO_FORMAT_FLAG_PALETTE) != 0)
 #define GST_VIDEO_FORMAT_INFO_IS_COMPLEX(info)   (((info)->flags & GST_VIDEO_FORMAT_FLAG_COMPLEX) != 0)
 #define GST_VIDEO_FORMAT_INFO_IS_TILED(info)     (((info)->flags & GST_VIDEO_FORMAT_FLAG_TILED) != 0)
+#define GST_VIDEO_FORMAT_INFO_IS_AFBC(info)      (((info)->flags & GST_VIDEO_FORMAT_FLAG_AFBC) != 0)
 /**
  * GST_VIDEO_FORMAT_INFO_HAS_SUBTILES:
  * @info: a #GstVideoFormatInfo

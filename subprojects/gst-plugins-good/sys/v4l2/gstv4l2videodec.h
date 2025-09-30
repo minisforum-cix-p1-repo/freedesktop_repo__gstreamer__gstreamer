@@ -62,6 +62,9 @@ struct _GstV4l2VideoDec
   GstVideoCodecState *input_state;
   gboolean active;
   GstFlowReturn output_flow;
+  GMutex decoding_lock;
+  GCond decoding_cond;
+  gboolean decoding;
 
   /* dynamic resolution change flag */
   gboolean capture_configuration_change;

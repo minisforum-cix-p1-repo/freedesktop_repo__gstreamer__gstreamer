@@ -128,8 +128,21 @@ gtk_gst_gl_widget_init_redisplay (GtkGstGLWidget * gst_widget)
       GL_VERTEX_SHADER, GST_GLSL_VERSION_NONE,
       GST_GLSL_PROFILE_ES | GST_GLSL_PROFILE_COMPATIBILITY,
       gst_gl_shader_string_vertex_mat4_vertex_transform);
-  frag_stage = gst_glsl_stage_new_default_fragment (priv->context);
+  if (gst_widget->target == GST_GL_TEXTURE_TARGET_EXTERNAL_OES) {
+    gchar *frag_str;
+    frag_str =
+        gst_gl_shader_string_fragment_external_oes_get_default
+        (priv->context, GST_GLSL_VERSION_NONE,
+        GST_GLSL_PROFILE_ES | GST_GLSL_PROFILE_COMPATIBILITY);
 
+    frag_stage = gst_glsl_stage_new_with_string (priv->context,
+        GL_FRAGMENT_SHADER, GST_GLSL_VERSION_NONE,
+        GST_GLSL_PROFILE_ES | GST_GLSL_PROFILE_COMPATIBILITY, frag_str);
+
+    g_free (frag_str);
+  } else {
+    frag_stage = gst_glsl_stage_new_default_fragment (priv->context);
+  }
   gst_gl_insert_debug_marker (priv->other_context, "initializing redisplay");
   if (!(priv->shader =
           gst_gl_shader_new_link_with_stages (priv->context, &error, vert_stage,
@@ -164,6 +177,33 @@ gtk_gst_gl_widget_init_redisplay (GtkGstGLWidget * gst_widget)
       gst_gl_overlay_compositor_new (priv->other_context);
 
   priv->initted = TRUE;
+}
+
+static void
+gtk_gst_gl_widget_uninit_redisplay (GtkGstGLWidget * gst_widget)
+{
+  GtkGstGLWidgetPrivate *priv = gst_widget->priv;
+  const GstGLFuncs *gl = priv->context->gl_vtable;
+
+  if (priv->overlay_compositor)
+    gst_object_unref (priv->overlay_compositor);
+
+  if (priv->vao) {
+    gl->DeleteVertexArrays (1, &priv->vao);
+    priv->vao = 0;
+  }
+
+  if (priv->vertex_buffer) {
+    gl->DeleteBuffers (1, &priv->vertex_buffer);
+    priv->vertex_buffer = 0;
+  }
+
+  if (priv->shader) {
+    gst_object_unref (priv->shader);
+    priv->shader = NULL;
+  }
+
+  priv->initted = FALSE;
 }
 
 /* rotate 90 */
@@ -230,6 +270,7 @@ _redraw_texture (GtkGstGLWidget * gst_widget, guint tex)
   const GLushort indices[] = { 0, 1, 2, 0, 2, 3 };
   GtkGstBaseWidget *base_widget = GTK_GST_BASE_WIDGET (gst_widget);
   GtkWidget *widget = GTK_WIDGET (gst_widget);
+  guint target;
 
 
   if (gst_widget->base.force_aspect_ratio) {
@@ -276,8 +317,9 @@ _redraw_texture (GtkGstGLWidget * gst_widget, guint tex)
     gl->BindVertexArray (priv->vao);
   gtk_gst_gl_widget_bind_buffer (gst_widget);
 
+  target = gst_gl_texture_target_to_gl (gst_widget->target);
   gl->ActiveTexture (GL_TEXTURE0);
-  gl->BindTexture (GL_TEXTURE_2D, tex);
+  gl->BindTexture (target, tex);
   gst_gl_shader_set_uniform_1i (priv->shader, "tex", 0);
 
   {
@@ -325,6 +367,7 @@ gtk_gst_gl_widget_render (GtkGLArea * widget, GdkGLContext * context)
 {
   GtkGstGLWidgetPrivate *priv = GTK_GST_GL_WIDGET (widget)->priv;
   GtkGstBaseWidget *base_widget = GTK_GST_BASE_WIDGET (widget);
+  GtkGstGLWidget *gst_widget = GTK_GST_GL_WIDGET (widget);
 
   GTK_GST_BASE_WIDGET_LOCK (widget);
 
@@ -332,6 +375,10 @@ gtk_gst_gl_widget_render (GtkGLArea * widget, GdkGLContext * context)
     goto done;
 
   gst_gl_context_activate (priv->other_context, TRUE);
+  if (priv->initted && gst_widget->target != gst_widget->old_target) {
+    gtk_gst_gl_widget_uninit_redisplay (GTK_GST_GL_WIDGET (widget));
+    gst_widget->old_target = gst_widget->target;
+  }
 
   if (!priv->initted)
     gtk_gst_gl_widget_init_redisplay (GTK_GST_GL_WIDGET (widget));
@@ -483,6 +530,7 @@ gtk_gst_gl_widget_init (GtkGstGLWidget * gst_widget)
 
   gtk_gst_base_widget_init (base_widget);
 
+  gst_widget->target = gst_widget->old_target = GST_GL_TEXTURE_TARGET_NONE;
   gst_widget->priv = priv = gtk_gst_gl_widget_get_instance_private (gst_widget);
 
   display = gdk_display_get_default ();

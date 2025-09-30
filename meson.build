@@ -31,6 +31,7 @@ if cmdres.returncode() != 0
 endif
 
 # Install gst-indent pre-commit hook
+run_command('rm', '-f', '.git/hooks/pre-commit', check: true)
 run_command(python3, '-c', 'import shutil; shutil.copy("scripts/git-hooks/multi-pre-commit.hook", ".git/hooks/pre-commit")', check: false)
 
 # On macOS, you have to run "Install Certificates.command" otherwise Python
@@ -103,6 +104,7 @@ subprojects = [
   ['gst-python', { 'option': get_option('python')}],
   ['gst-examples', { 'option': get_option('gst-examples'), 'match_gst_versions': false}],
   ['gst-plugins-rs', { 'option': get_option('rs'), 'build-hotdoc': true, 'match_gst_version': false}],
+  ['gst-plugins-cix', {'option': get_option('cix'), 'build-hotdoc': true}],
 ]
 
 if build_system == 'windows'

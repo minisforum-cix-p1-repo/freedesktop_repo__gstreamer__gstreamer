@@ -42,12 +42,15 @@ typedef struct _GstV4l2ObjectClassHelper GstV4l2ObjectClassHelper;
 
 #include <gstv4l2bufferpool.h>
 
+#define GST_V4L2_LARGE_BUFFER(obj) \
+    (obj->info.finfo && GST_VIDEO_INFO_FORMAT (&obj->info) == GST_VIDEO_FORMAT_ENCODED ? \
+    (1<<27) : (1<<28))  /* 2^28 = 256M, 2^27 = 128M */
+
 /* size of v4l2 buffer pool in streaming case, obj->info needs to be valid */
 #define GST_V4L2_MIN_BUFFERS(obj) \
-    ((GST_VIDEO_INFO_INTERLACE_MODE (&obj->info) == \
-      GST_VIDEO_INTERLACE_MODE_ALTERNATE) ? \
-      /* 2x buffers needed with each field in its own buffer */ \
-      4 : 2)
+    (obj->info.size > GST_V4L2_LARGE_BUFFER (obj) ? \
+      (V4L2_TYPE_IS_OUTPUT (obj->type) ? 2 : 1) : \
+      6)
 
 /* max frame width/height */
 #define GST_V4L2_MAX_SIZE (1<<15) /* 2^15 == 32768 */
@@ -166,6 +169,10 @@ struct _GstV4l2Object {
   /* This will be set if supported in decide_allocation. It can be used to
    * calculate the minimum latency. */
   guint32 min_buffers;
+
+  /* This will be set if supported in decide_allocation. It can be used to
+   * calculate the maximum latency. */
+  guint32 max_buffers;
 
   /* wanted mode */
   GstV4l2IOMode req_mode;
@@ -290,6 +297,7 @@ GstCaps*     gst_v4l2_object_get_codec_caps (void);
 gboolean     gst_v4l2_object_set_format  (GstV4l2Object * v4l2object, GstCaps * caps, GstV4l2Error * error);
 gboolean     gst_v4l2_object_try_format  (GstV4l2Object * v4l2object, GstCaps * caps, GstV4l2Error * error);
 gboolean     gst_v4l2_object_try_import  (GstV4l2Object * v4l2object, GstBuffer * buffer);
+gboolean     gst_v4l2_object_update_format (GstV4l2Object * v4l2object, GstCaps * caps, GstV4l2Error * error);
 
 gboolean     gst_v4l2_object_caps_equal       (GstV4l2Object * v4l2object, GstCaps * caps);
 gboolean     gst_v4l2_object_caps_is_subset   (GstV4l2Object * v4l2object, GstCaps * caps);
@@ -319,6 +327,7 @@ GstStructure * gst_v4l2_object_v4l2fourcc_to_structure (guint32 fourcc);
 gboolean     gst_v4l2_object_set_crop (GstV4l2Object * obj, struct v4l2_rect *result);
 gboolean     gst_v4l2_object_get_crop_bounds (GstV4l2Object * obj, struct v4l2_rect *bounds);
 gboolean     gst_v4l2_object_get_crop_default (GstV4l2Object * obj, struct v4l2_rect *bounds);
+gboolean     gst_v4l2_object_set_compose (GstV4l2Object * obj, struct v4l2_rect *rect);
 
 /* TODO Move to proper namespace */
 /* open/close the device */

@@ -1266,6 +1266,46 @@ fill_planes (GstVideoInfo * info, gsize plane_size[GST_VIDEO_MAX_PLANES])
       info->size = info->offset[1] + n_tile_x * uv_n_tile_y * tile_size;
       break;
     }
+    case GST_VIDEO_FORMAT_YUV420_AFBC_8:
+    {
+      gint width_in_mb = GST_ROUND_UP_16 (width) >> 4;
+      gint height_in_mb = (GST_ROUND_UP_16 (height) >> 4) + 1;
+      gint mb_hdr_size = 16;
+      gint mb_size = 384;
+      info->size = GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_hdr_size);
+      info->size += GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_size);
+      break;
+    }
+    case GST_VIDEO_FORMAT_YUV420_AFBC_10:
+    {
+      gint width_in_mb = GST_ROUND_UP_16 (width) >> 4;
+      gint height_in_mb = (GST_ROUND_UP_16 (height) >> 4) + 1;
+      gint mb_hdr_size = 16;
+      gint mb_size = 480;
+      info->size = GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_hdr_size);
+      info->size += GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_size);
+      break;
+    }
+    case GST_VIDEO_FORMAT_YUV422_AFBC_8:
+    {
+      gint width_in_mb = GST_ROUND_UP_16 (width) >> 4;
+      gint height_in_mb = (GST_ROUND_UP_16 (height) >> 4) + 1;
+      gint mb_hdr_size = 16;
+      gint mb_size = 512;
+      info->size = GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_hdr_size);
+      info->size += GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_size);
+      break;
+    }
+    case GST_VIDEO_FORMAT_YUV422_AFBC_10:
+    {
+      gint width_in_mb = GST_ROUND_UP_16 (width) >> 4;
+      gint height_in_mb = (GST_ROUND_UP_16 (height) >> 4) + 1;
+      gint mb_hdr_size = 16;
+      gint mb_size = 656;
+      info->size = GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_hdr_size);
+      info->size += GST_ROUND_UP_128 (width_in_mb * height_in_mb * mb_size);
+      break;
+    }
     case GST_VIDEO_FORMAT_ENCODED:
       break;
     case GST_VIDEO_FORMAT_UNKNOWN:

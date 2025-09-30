@@ -38,6 +38,7 @@
 #include "gstv4l2mpeg4codec.h"
 #include "gstv4l2vp8codec.h"
 #include "gstv4l2vp9codec.h"
+#include "gstv4l2av1codec.h"
 
 #include <string.h>
 #include <glib/gi18n-lib.h>
@@ -425,6 +426,11 @@ gst_v4l2_video_dec_finish (GstVideoDecoder * decoder)
 
   GST_VIDEO_DECODER_STREAM_UNLOCK (decoder);
 
+  g_mutex_lock (&self->decoding_lock);
+  while (!self->decoding)
+    g_cond_wait (&self->decoding_cond, &self->decoding_lock);
+  g_mutex_unlock (&self->decoding_lock);
+
   if (gst_v4l2_decoder_cmd (self->v4l2output, V4L2_DEC_CMD_STOP, 0)) {
     GstTask *task;
 
@@ -563,19 +569,109 @@ gst_v4l2_video_remove_padding (GstCapsFeatures * features,
   return TRUE;
 }
 
+static gboolean
+gst_v4l2_video_update_resolution (GstVideoDecoder * decoder,
+    GstCaps * caps, guint max_width, gboolean set_compose)
+{
+  GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+  GstStructure *s = gst_caps_get_structure (caps, 0);
+  GstV4l2Error error;
+  gboolean updated = FALSE;
+  const GValue *val;
+
+  if ((val = gst_structure_get_value (s, "width"))) {
+    gint w = 0, h = 0;
+    if (G_VALUE_TYPE (val) == G_TYPE_INT)
+      w = g_value_get_int (val);
+    if ((val = gst_structure_get_value (s, "height")))
+      if (G_VALUE_TYPE (val) == G_TYPE_INT)
+        h = g_value_get_int (val);
+    if (max_width < w) {
+      /* If resolution exceeds downstream caps, try to set compose region of selection to downscale */
+      struct v4l2_rect rect = { 0 };
+      rect.width = max_width;
+      rect.height = h * max_width / w;
+      if (set_compose) {
+        /* Set format first */
+        GstCaps *tmp = gst_caps_copy_nth (caps, 0);
+        tmp = gst_caps_fixate (tmp);
+        gst_v4l2_object_update_format (self->v4l2capture, tmp, &error);
+        gst_caps_unref (tmp);
+        /* Then set compose to get downscaled resolution of specified format */
+        if (!gst_v4l2_object_set_compose (self->v4l2capture, &rect))
+          return FALSE;
+      }
+      if (rect.width <= max_width) {
+        /* Now update width and height in caps with driver returned compose region */
+        GValue v = G_VALUE_INIT;
+        g_value_init (&v, G_TYPE_INT);
+        g_value_set_int (&v, rect.width + rect.left);
+        gst_structure_set_value (s, "width", &v);
+        g_value_set_int (&v, rect.height + rect.top);
+        gst_structure_set_value (s, "height", &v);
+        updated = TRUE;
+      }
+    }
+  }
+
+  return updated;
+}
+
+static GstCaps *
+gst_v4l2_video_try_downscaling_caps (GstVideoDecoder * decoder,
+    GstCaps * filter, gboolean downscale)
+{
+  /* if hardware supports scaling, try to adjust width and height in filter, and get caps again */
+  GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
+  GstCaps *peer_caps = gst_pad_peer_query_caps (decoder->srcpad, NULL);
+  gint peer_caps_size = gst_caps_get_size (peer_caps);
+  gint caps_size = gst_caps_get_size (filter);
+  GstCaps *out_caps = gst_caps_new_empty ();
+  gint i, j;
+
+  if (!out_caps)
+    return NULL;
+
+  for (i = 0; i < peer_caps_size; i++) {
+    const GstStructure *caps_s = gst_caps_get_structure (peer_caps, i);
+    const GValue *val;
+    gint max_w = G_MAXINT;
+    val = gst_structure_get_value (caps_s, "width");
+    if (G_IS_VALUE (val) && G_VALUE_TYPE (val) == GST_TYPE_INT_RANGE)
+      max_w = gst_value_get_int_range_max (val);
+    else if (G_IS_VALUE (val) && G_VALUE_TYPE (val) == G_TYPE_INT)
+      max_w = g_value_get_int (val);
+    else
+      continue;
+
+    for (j = 0; j < caps_size; j++) {
+      GstCaps *tmp = gst_caps_copy_nth (filter, j);
+      if (gst_v4l2_video_update_resolution (decoder, tmp, max_w, downscale)) {
+        out_caps = gst_caps_merge (out_caps, tmp);
+      }
+    }
+  }
+
+  gst_caps_unref (peer_caps);
+  GST_DEBUG_OBJECT (self, "updated filter %" GST_PTR_FORMAT, out_caps);
+  return out_caps;
+}
+
 static GstFlowReturn
 gst_v4l2_video_dec_setup_capture (GstVideoDecoder * decoder)
 {
   GstV4l2VideoDec *self = GST_V4L2_VIDEO_DEC (decoder);
   GstV4l2Error error = GST_V4L2_ERROR_INIT;
   GstVideoInfo info;
+  const GstVideoFormatInfo *finfo;
   GstVideoCodecState *output_state;
-  GstCaps *acquired_caps, *available_caps, *caps, *filter;
+  GstCaps *acquired_caps, *available_caps, *caps, *ftmp, *filter;
   GstStructure *st;
   GstBufferPool *cpool;
   gboolean active;
 
   if (G_UNLIKELY (!GST_V4L2_IS_ACTIVE (self->v4l2capture))) {
+  re_negotiate:
     /* init capture fps according to output */
     self->v4l2capture->info.fps_d = self->v4l2output->info.fps_d;
     self->v4l2capture->info.fps_n = self->v4l2output->info.fps_n;
@@ -591,10 +687,22 @@ gst_v4l2_video_dec_setup_capture (GstVideoDecoder * decoder)
     info.fps_n = self->v4l2output->info.fps_n;
     info.fps_d = self->v4l2output->info.fps_d;
 
+    /* Get video colorimerty from sink, since v4l2 device may unable to provide it. */
+    gchar *color;
+    GstCaps *colorimerty_filter = gst_caps_new_empty_simple ("video/x-raw");
+    if ((color =
+            gst_video_colorimetry_to_string (&self->v4l2output->
+                info.colorimetry))) {
+      gst_caps_set_simple (colorimerty_filter, "colorimetry", G_TYPE_STRING,
+          color, NULL);
+      g_free (color);
+    }
+
     gst_v4l2_object_clear_format_list (self->v4l2capture);
     gst_caps_replace (&self->probed_srccaps, NULL);
     self->probed_srccaps = gst_v4l2_object_probe_caps (self->v4l2capture,
         gst_v4l2_object_get_raw_caps ());
+    finfo = info.finfo;
     /* Create caps from the acquired format, remove the format field */
     acquired_caps = gst_video_info_to_caps (&info);
     GST_DEBUG_OBJECT (self, "Acquired caps: %" GST_PTR_FORMAT, acquired_caps);
@@ -610,12 +718,30 @@ gst_v4l2_video_dec_setup_capture (GstVideoDecoder * decoder)
      * with downstream, not coded size. */
     gst_caps_map_in_place (available_caps, gst_v4l2_video_remove_padding, self);
 
-    filter = gst_caps_intersect_full (available_caps, acquired_caps,
+    /* Filter out caps with original colorimetry and put them in front of the
+     * filter caps set. Make sure these caps can be chosen first. */
+    ftmp = gst_caps_intersect_full (available_caps, acquired_caps,
         GST_CAPS_INTERSECT_FIRST);
+    filter = gst_caps_intersect_full (ftmp, colorimerty_filter,
+        GST_CAPS_INTERSECT_FIRST);
+    if (!gst_caps_is_empty (ftmp))
+      gst_caps_append (filter, ftmp);
+    else
+      gst_caps_unref (ftmp);
     GST_DEBUG_OBJECT (self, "Filtered caps: %" GST_PTR_FORMAT, filter);
     gst_caps_unref (acquired_caps);
     gst_caps_unref (available_caps);
+    gst_caps_unref (colorimerty_filter);
     caps = gst_pad_peer_query_caps (decoder->srcpad, filter);
+    if (gst_caps_is_empty (caps) && filter) {
+      GstCaps *filter2 =
+          gst_v4l2_video_try_downscaling_caps (decoder, filter, TRUE);
+      if (filter2 && !gst_caps_is_empty (filter2)) {
+        gst_caps_unref (caps);
+        caps = gst_pad_peer_query_caps (decoder->srcpad, filter2);
+        gst_caps_unref (filter2);
+      }
+    }
     gst_caps_unref (filter);
 
     GST_DEBUG_OBJECT (self, "Possible decoded caps: %" GST_PTR_FORMAT, caps);
@@ -635,6 +761,20 @@ gst_v4l2_video_dec_setup_capture (GstVideoDecoder * decoder)
     else
       gst_v4l2_clear_error (&error);
     gst_caps_unref (caps);
+
+    /* 
+     * Check if the format negotiated caps is different from aquired format. If
+     * yes, which is not expected, inactive capture port and re-negotiate using
+     * the updated format.
+     */
+    if (GST_VIDEO_FORMAT_INFO_IS_AFBC (info.finfo) !=
+        GST_VIDEO_FORMAT_INFO_IS_AFBC (finfo)) {
+      GST_DEBUG_OBJECT (self, "Negotiated format is %s which is different "
+          "from the aquired format %s. Try to re-negotiated using %s\n",
+          info.finfo->name, finfo->name, info.finfo->name);
+      GST_V4L2_SET_INACTIVE (self->v4l2capture);
+      goto re_negotiate;
+    }
 
     output_state = gst_video_decoder_set_output_state (decoder,
         info.finfo->format, info.width, info.height, self->input_state);
@@ -735,6 +875,8 @@ gst_v4l2_video_dec_loop (GstVideoDecoder * decoder)
     if (ret == GST_V4L2_FLOW_RESOLUTION_CHANGE) {
       GST_INFO_OBJECT (decoder, "Received resolution change");
       g_atomic_int_set (&self->capture_configuration_change, TRUE);
+      self->decoding = TRUE;
+      g_cond_signal (&self->decoding_cond);
       return;
     }
 
@@ -749,6 +891,8 @@ gst_v4l2_video_dec_loop (GstVideoDecoder * decoder)
       ret = gst_v4l2_buffer_pool_process (cpool, &buffer, NULL);
       if (cpool)
         gst_object_unref (cpool);
+      self->decoding = TRUE;
+      g_cond_signal (&self->decoding_cond);
     }
 
     if (ret == GST_V4L2_FLOW_RESOLUTION_CHANGE) {
@@ -1098,6 +1242,38 @@ gst_v4l2_video_dec_sink_getcaps (GstVideoDecoder * decoder, GstCaps * filter)
   result = gst_video_decoder_proxy_getcaps (decoder, self->probed_sinkcaps,
       filter);
 
+  /*
+   * If result caps is empty due to too big video resolution, just return filter caps,
+   * and will try downscaling post-processing in gst_v4l2_video_dec_setup_capture()
+   */
+  if (gst_caps_is_empty (result) && filter) {
+    GstCaps *filter2 =
+        gst_v4l2_video_try_downscaling_caps (decoder, filter, FALSE);
+    if (filter2 && !gst_caps_is_empty (filter2)) {
+      gst_caps_unref (result);
+      result = gst_video_decoder_proxy_getcaps (decoder, self->probed_sinkcaps,
+          filter2);
+      gst_caps_unref (filter2);
+      if (result && !gst_caps_is_empty (result)) {
+        gst_caps_unref (result);
+        result = gst_caps_copy (filter);
+      }
+    }
+  } else if (!gst_caps_is_empty (result) && self->probed_sinkcaps) {
+    /* Update/remove resolution info since down scaling may be applied in src pad */
+    const GValue *val;
+    GstStructure *src = gst_caps_get_structure (self->probed_sinkcaps, 0);
+    GstStructure *dst = gst_caps_get_structure (result, 0);
+    if ((val = gst_structure_get_value (src, "width")))
+      gst_structure_set_value (dst, "width", val);
+    else
+      gst_structure_remove_field (dst, "width");
+    if ((val = gst_structure_get_value (src, "height")))
+      gst_structure_set_value (dst, "height", val);
+    else
+      gst_structure_remove_field (dst, "height");
+  }
+
   GST_DEBUG_OBJECT (self, "Returning sink caps %" GST_PTR_FORMAT, result);
 
   return result;
@@ -1172,6 +1348,10 @@ gst_v4l2_video_dec_finalize (GObject * object)
   gst_v4l2_object_destroy (self->v4l2output);
 
   G_OBJECT_CLASS (parent_class)->finalize (object);
+
+  g_mutex_clear (&self->decoding_lock);
+  g_cond_clear (&self->decoding_cond);
+  self->decoding = FALSE;
 }
 
 static void
@@ -1200,6 +1380,10 @@ gst_v4l2_video_dec_subinstance_init (GTypeInstance * instance, gpointer g_class)
       GST_OBJECT (GST_VIDEO_DECODER_SRC_PAD (self)),
       V4L2_BUF_TYPE_VIDEO_CAPTURE, klass->default_device,
       gst_v4l2_get_input, gst_v4l2_set_input, NULL);
+
+  g_mutex_init (&self->decoding_lock);
+  g_cond_init (&self->decoding_cond);
+  self->decoding = FALSE;
 }
 
 static void
@@ -1337,6 +1521,9 @@ G_STMT_START { \
   } else if (gst_structure_has_name (s, "video/x-vp9")) {
     SET_META ("VP9");
     cdata->codec = gst_v4l2_vp9_get_codec ();
+  } else if (gst_structure_has_name (s, "video/x-av1")) {
+    SET_META ("AV1");
+    cdata->codec = gst_v4l2_av1_get_codec ();
   } else if (gst_structure_has_name (s, "video/x-bayer")) {
     SET_META ("BAYER");
   } else if (gst_structure_has_name (s, "video/x-sonix")) {
@@ -1400,7 +1587,8 @@ gst_v4l2_video_dec_register (GstPlugin * plugin, const gchar * basename,
     }
 
     if (cdata->codec != NULL && cdata->codec != gst_v4l2_vp8_get_codec ()
-        && cdata->codec != gst_v4l2_vp9_get_codec ()) {
+        && cdata->codec != gst_v4l2_vp9_get_codec ()
+        && cdata->codec != gst_v4l2_av1_get_codec ()) {
       GValue value = G_VALUE_INIT;
 
       if (gst_v4l2_codec_probe_levels (cdata->codec, video_fd, &value)) {

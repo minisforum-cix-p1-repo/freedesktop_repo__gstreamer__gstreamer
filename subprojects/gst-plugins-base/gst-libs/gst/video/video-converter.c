@@ -7358,6 +7358,10 @@ get_scale_format (GstVideoFormat format, gint plane)
     case GST_VIDEO_FORMAT_Y412_LE:
     case GST_VIDEO_FORMAT_NV12_8L128:
     case GST_VIDEO_FORMAT_NV12_10BE_8L128:
+    case GST_VIDEO_FORMAT_YUV420_AFBC_8:
+    case GST_VIDEO_FORMAT_YUV420_AFBC_10:
+    case GST_VIDEO_FORMAT_YUV422_AFBC_8:
+    case GST_VIDEO_FORMAT_YUV422_AFBC_10:
       res = format;
       g_assert_not_reached ();
       break;

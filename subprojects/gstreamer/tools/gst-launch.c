@@ -519,6 +519,24 @@ intr_handler (gpointer user_data)
   return G_SOURCE_REMOVE;
 }
 
+static gboolean
+term_handler (gpointer user_data)
+{
+  GstElement *pipeline = (GstElement *) user_data;
+
+  PRINT ("handling term.\n");
+
+  /* post an application specific message */
+  gst_element_post_message (GST_ELEMENT (pipeline),
+      gst_message_new_application (GST_OBJECT (pipeline),
+          gst_structure_new ("GstLaunchInterrupt",
+              "message", G_TYPE_STRING, "Pipeline interrupted", NULL)));
+
+  /* remove signal handler */
+  signal_watch_intr_id = 0;
+  return G_SOURCE_REMOVE;
+}
+
 #ifdef G_OS_UNIX
 static gboolean
 hup_handler (gpointer user_data)
@@ -1294,6 +1312,8 @@ real_main (int argc, char *argv[])
         g_unix_signal_add (SIGINT, (GSourceFunc) intr_handler, pipeline);
     signal_watch_hup_id =
         g_unix_signal_add (SIGHUP, (GSourceFunc) hup_handler, pipeline);
+    signal_watch_hup_id =
+        g_unix_signal_add (SIGTERM, (GSourceFunc) term_handler, pipeline);
 #elif defined(G_OS_WIN32)
     SetConsoleCtrlHandler (w32_intr_handler, TRUE);
 #endif

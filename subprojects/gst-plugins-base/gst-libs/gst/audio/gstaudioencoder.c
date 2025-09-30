@@ -828,6 +828,8 @@ gst_audio_encoder_finish_frame (GstAudioEncoder * enc, GstBuffer * buf,
   /* mark subclass still alive and providing */
   if (G_LIKELY (buf))
     priv->got_data = TRUE;
+  else
+    priv->got_data = FALSE;
 
   gst_audio_encoder_push_early_pending_events (enc);
 

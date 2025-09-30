@@ -35,6 +35,7 @@
 #endif
 
 #include "ext/videodev2.h"
+#include "mvx-v4l2-controls.h"
 #include "gstv4l2object.h"
 #include "gstv4l2tuner.h"
 #include "gstv4l2colorbalance.h"
@@ -148,6 +149,10 @@ static const GstV4L2FormatDesc gst_v4l2_formats[] = {
   {V4L2_PIX_FMT_HI240, TRUE, GST_V4L2_RAW},
   {V4L2_PIX_FMT_HM12, TRUE, GST_V4L2_RAW},
   {V4L2_PIX_FMT_M420, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_YUV420_AFBC_8, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_YUV420_AFBC_10, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_YUV422_AFBC_8, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_YUV422_AFBC_10, TRUE, GST_V4L2_RAW},
 
   /* two planes -- one Y, one Cr + Cb interleaved  */
   {V4L2_PIX_FMT_NV12, TRUE, GST_V4L2_RAW},
@@ -165,6 +170,8 @@ static const GstV4L2FormatDesc gst_v4l2_formats[] = {
   {V4L2_PIX_FMT_NV24, TRUE, GST_V4L2_RAW},
   {V4L2_PIX_FMT_NV42, TRUE, GST_V4L2_RAW},
   {V4L2_PIX_FMT_MM21, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_P010, TRUE, GST_V4L2_RAW},
+  {V4L2_PIX_FMT_P010M, TRUE, GST_V4L2_RAW},
 
   /* Bayer formats - see http://www.siliconimaging.com/RGB%20Bayer.htm */
   {V4L2_PIX_FMT_SBGGR8, TRUE, GST_V4L2_RAW},
@@ -192,6 +199,7 @@ static const GstV4L2FormatDesc gst_v4l2_formats[] = {
   {V4L2_PIX_FMT_VC1_ANNEX_L, FALSE, GST_V4L2_CODEC},
   {V4L2_PIX_FMT_VP8, FALSE, GST_V4L2_CODEC | GST_V4L2_NO_PARSE},
   {V4L2_PIX_FMT_VP9, FALSE, GST_V4L2_CODEC | GST_V4L2_NO_PARSE},
+  {V4L2_PIX_FMT_AV1, FALSE, GST_V4L2_CODEC | GST_V4L2_NO_PARSE},
 
   /*  Vendor-specific formats   */
   {V4L2_PIX_FMT_WNVA, TRUE, GST_V4L2_CODEC},
@@ -840,6 +848,27 @@ gst_v4l2_get_driver_min_buffers (GstV4l2Object * v4l2object)
 }
 
 static void
+gst_v4l2_get_driver_max_buffers (GstV4l2Object * v4l2object)
+{
+  struct v4l2_control control = { 0, };
+
+  g_return_if_fail (GST_V4L2_IS_OPEN (v4l2object));
+
+  if (V4L2_TYPE_IS_OUTPUT (v4l2object->type))
+    return;
+  else
+    control.id = V4L2_CID_MVE_VIDEO_MAX_BUFFERS_FOR_CAPTURE;
+
+  if (v4l2object->ioctl (v4l2object->video_fd, VIDIOC_G_CTRL, &control) == 0) {
+    GST_DEBUG_OBJECT (v4l2object->dbg_obj,
+        "driver requires a maximum of %d buffers", control.value);
+    v4l2object->max_buffers = control.value;
+  } else {
+    v4l2object->max_buffers = 32;
+  }
+}
+
+static void
 gst_v4l2_set_defaults (GstV4l2Object * v4l2object)
 {
   GstTunerNorm *norm = NULL;
@@ -1110,6 +1139,10 @@ gst_v4l2_object_format_get_rank (const struct v4l2_fmtdesc *fmt)
     case V4L2_PIX_FMT_YUV422P: /* Y42B, 16 bits per pixel */
       rank = YUV_BASE_RANK + 8;
       break;
+    case V4L2_PIX_FMT_P010:    /* P010, 15 bits per pixel */
+    case V4L2_PIX_FMT_P010M:   /* Same as P010            */
+      rank = YUV_BASE_RANK + 8;
+      break;
 
     case V4L2_PIX_FMT_DV:
       rank = DV_BASE_RANK;
@@ -1135,6 +1168,19 @@ gst_v4l2_object_format_get_rank (const struct v4l2_fmtdesc *fmt)
       break;
     case V4L2_PIX_FMT_PWC2:
       rank = PWC_BASE_RANK;
+      break;
+
+    case V4L2_PIX_FMT_YUV420_AFBC_8:
+      rank = YUV_BASE_RANK + 11;
+      break;
+    case V4L2_PIX_FMT_YUV420_AFBC_10:
+      rank = YUV_BASE_RANK + 13;
+      break;
+    case V4L2_PIX_FMT_YUV422_AFBC_8:
+      rank = YUV_BASE_RANK + 12;
+      break;
+    case V4L2_PIX_FMT_YUV422_AFBC_10:
+      rank = YUV_BASE_RANK + 14;
       break;
 
     default:
@@ -1400,6 +1446,22 @@ gst_v4l2_object_v4l2fourcc_to_video_format (guint32 fourcc)
     case V4L2_PIX_FMT_NV24:
       format = GST_VIDEO_FORMAT_NV24;
       break;
+    case V4L2_PIX_FMT_P010:
+    case V4L2_PIX_FMT_P010M:
+      format = GST_VIDEO_FORMAT_P010_10LE;
+      break;
+    case V4L2_PIX_FMT_YUV420_AFBC_8:
+      format = GST_VIDEO_FORMAT_YUV420_AFBC_8;
+      break;
+    case V4L2_PIX_FMT_YUV420_AFBC_10:
+      format = GST_VIDEO_FORMAT_YUV420_AFBC_10;
+      break;
+    case V4L2_PIX_FMT_YUV422_AFBC_8:
+      format = GST_VIDEO_FORMAT_YUV422_AFBC_8;
+      break;
+    case V4L2_PIX_FMT_YUV422_AFBC_10:
+      format = GST_VIDEO_FORMAT_YUV422_AFBC_10;
+      break;
     default:
       format = GST_VIDEO_FORMAT_UNKNOWN;
       break;
@@ -1502,6 +1564,9 @@ gst_v4l2_object_v4l2fourcc_to_bare_struct (guint32 fourcc)
     case V4L2_PIX_FMT_VP9:
       structure = gst_structure_new_empty ("video/x-vp9");
       break;
+    case V4L2_PIX_FMT_AV1:
+      structure = gst_structure_new_empty ("video/x-av1");
+      break;
     case V4L2_PIX_FMT_GREY:    /*  8  Greyscale     */
     case V4L2_PIX_FMT_Y16:
     case V4L2_PIX_FMT_Y16_BE:
@@ -1544,7 +1609,13 @@ gst_v4l2_object_v4l2fourcc_to_bare_struct (guint32 fourcc)
     case V4L2_PIX_FMT_UYVY:
     case V4L2_PIX_FMT_YUV422P:
     case V4L2_PIX_FMT_YVYU:
-    case V4L2_PIX_FMT_YUV411P:{
+    case V4L2_PIX_FMT_YUV411P:
+    case V4L2_PIX_FMT_P010:
+    case V4L2_PIX_FMT_P010M:
+    case V4L2_PIX_FMT_YUV420_AFBC_8:
+    case V4L2_PIX_FMT_YUV420_AFBC_10:
+    case V4L2_PIX_FMT_YUV422_AFBC_8:
+    case V4L2_PIX_FMT_YUV422_AFBC_10:{
       GstVideoFormat format;
       format = gst_v4l2_object_v4l2fourcc_to_video_format (fourcc);
       if (format != GST_VIDEO_FORMAT_UNKNOWN)
@@ -1889,6 +1960,21 @@ gst_v4l2_object_get_caps_info (GstV4l2Object * v4l2object, GstCaps * caps,
         fourcc = V4L2_PIX_FMT_RGB555X;
         fourcc_nc = V4L2_PIX_FMT_XRGB555X;
         break;
+      case GST_VIDEO_FORMAT_P010_10LE:
+        fourcc = V4L2_PIX_FMT_P010;
+        fourcc_nc = V4L2_PIX_FMT_P010M;
+      case GST_VIDEO_FORMAT_YUV420_AFBC_8:
+        fourcc = V4L2_PIX_FMT_YUV420_AFBC_8;
+        break;
+      case GST_VIDEO_FORMAT_YUV420_AFBC_10:
+        fourcc = V4L2_PIX_FMT_YUV420_AFBC_10;
+        break;
+      case GST_VIDEO_FORMAT_YUV422_AFBC_8:
+        fourcc = V4L2_PIX_FMT_YUV422_AFBC_8;
+        break;
+      case GST_VIDEO_FORMAT_YUV422_AFBC_10:
+        fourcc = V4L2_PIX_FMT_YUV422_AFBC_10;
+        break;
       default:
         break;
     }
@@ -1934,6 +2020,10 @@ gst_v4l2_object_get_caps_info (GstV4l2Object * v4l2object, GstCaps * caps,
       fourcc = V4L2_PIX_FMT_VP8;
     } else if (g_str_equal (mimetype, "video/x-vp9")) {
       fourcc = V4L2_PIX_FMT_VP9;
+    } else if (g_str_equal (mimetype, "video/x-av1")) {
+      fourcc = V4L2_PIX_FMT_AV1;
+    } else if (g_str_equal (mimetype, "video/x-wmv")) {
+      fourcc = V4L2_PIX_FMT_VC1_ANNEX_L;
     } else if (g_str_equal (mimetype, "video/x-bayer")) {
       const gchar *format = gst_structure_get_string (structure, "format");
       if (format) {
@@ -2040,6 +2130,8 @@ gst_v4l2_object_get_interlace_mode (enum v4l2_field field,
     case V4L2_FIELD_INTERLACED:
     case V4L2_FIELD_INTERLACED_TB:
     case V4L2_FIELD_INTERLACED_BT:
+    case V4L2_FIELD_SEQ_TB:
+    case V4L2_FIELD_SEQ_BT:
       *interlace_mode = GST_VIDEO_INTERLACE_MODE_INTERLEAVED;
       return TRUE;
     case V4L2_FIELD_ALTERNATE:
@@ -2305,7 +2397,8 @@ gst_v4l2_object_add_interlace_mode (GstV4l2Object * v4l2object,
   struct v4l2_format fmt;
   GValue interlace_formats = { 0, };
   enum v4l2_field formats[] = { V4L2_FIELD_NONE,
-    V4L2_FIELD_INTERLACED, V4L2_FIELD_ALTERNATE
+    V4L2_FIELD_INTERLACED, V4L2_FIELD_ALTERNATE,
+    V4L2_FIELD_SEQ_TB, V4L2_FIELD_SEQ_BT
   };
   gsize i;
   GstVideoInterlaceMode interlace_mode, prev = -1;
@@ -2394,6 +2487,86 @@ gst_v4l2_object_fill_colorimetry_list (GValue * list,
 }
 
 static void
+gst_v4l2_object_add_hdr_colorimetry (GstV4l2Object * v4l2object,
+    struct v4l2_format *fmt, GValue * list)
+{
+  GstVideoColorimetry cinfo, ret_cinfo;
+  enum v4l2_colorspace colorspace = 0;
+  enum v4l2_quantization range = 0;
+  enum v4l2_ycbcr_encoding matrix = 0;
+  enum v4l2_xfer_func transfer = 0;
+  const gchar *hdr_cnames[] = {
+    GST_VIDEO_COLORIMETRY_BT2100_PQ,
+    GST_VIDEO_COLORIMETRY_BT2020_10,
+    NULL
+  };
+  gint i = 0;
+
+  while (hdr_cnames[i] != NULL) {
+    gst_video_colorimetry_from_string (&cinfo, hdr_cnames[i]);
+
+    if (cinfo.primaries == GST_VIDEO_COLOR_PRIMARIES_BT2020) {
+      colorspace = V4L2_COLORSPACE_BT2020;
+    } else {
+      GST_WARNING_OBJECT (v4l2object->dbg_obj,
+          "Colorimetry primaries %d is not expected for %s", cinfo.primaries,
+          hdr_cnames[i]);
+      continue;
+    }
+
+    if (cinfo.matrix == GST_VIDEO_COLOR_MATRIX_BT2020) {
+      matrix = V4L2_YCBCR_ENC_BT2020;
+    } else {
+      GST_WARNING_OBJECT (v4l2object->dbg_obj,
+          "Colorimetry matrix %d is not expected for %s", cinfo.matrix,
+          hdr_cnames[i]);
+      continue;
+    }
+
+    if (cinfo.transfer == GST_VIDEO_TRANSFER_SMPTE2084) {
+      transfer = V4L2_XFER_FUNC_SMPTE2084;
+    } else if (cinfo.transfer == GST_VIDEO_TRANSFER_BT2020_10) {
+      /* BT2020 10bit transfer function is not defined in V4L2.
+       * Use BT709 instead, which is equivalent. */
+      transfer = V4L2_XFER_FUNC_709;
+    } else {
+      GST_WARNING_OBJECT (v4l2object->dbg_obj,
+          "Colorimetry transfer %d is not expected for %s", cinfo.transfer,
+          hdr_cnames[i]);
+      continue;
+    }
+
+    range = V4L2_QUANTIZATION_LIM_RANGE;
+
+    if (V4L2_TYPE_IS_MULTIPLANAR (v4l2object->type)) {
+      fmt->fmt.pix_mp.colorspace = colorspace;
+      fmt->fmt.pix_mp.xfer_func = transfer;
+      fmt->fmt.pix_mp.ycbcr_enc = matrix;
+      fmt->fmt.pix_mp.quantization = range;
+    } else {
+      fmt->fmt.pix.colorspace = colorspace;
+      fmt->fmt.pix.xfer_func = transfer;
+      fmt->fmt.pix.ycbcr_enc = matrix;
+      fmt->fmt.pix.quantization = range;
+    }
+
+    if (gst_v4l2_object_try_fmt (v4l2object, fmt) == 0) {
+      if (gst_v4l2_object_get_colorspace (v4l2object, fmt, &ret_cinfo)) {
+        /* Keep the original transfer if they are functionally the same */
+        if (cinfo.transfer == GST_VIDEO_TRANSFER_BT2020_10 &&
+            ret_cinfo.transfer == GST_VIDEO_TRANSFER_BT2020_12)
+          ret_cinfo.transfer = cinfo.transfer;
+        if (gst_video_colorimetry_is_equal (&cinfo, &ret_cinfo)) {
+          gst_v4l2_object_fill_colorimetry_list (list, &cinfo);
+        }
+      }
+    }
+
+    i++;
+  }
+}
+
+static void
 gst_v4l2_object_add_colorspace (GstV4l2Object * v4l2object, GstStructure * s,
     guint32 width, guint32 height, guint32 pixelformat)
 {
@@ -2441,8 +2614,13 @@ gst_v4l2_object_add_colorspace (GstV4l2Object * v4l2object, GstStructure * s,
         colorspace = fmt.fmt.pix.colorspace;
 
       if (colorspace == req_cspace) {
-        if (gst_v4l2_object_get_colorspace (v4l2object, &fmt, &cinfo))
+        if (gst_v4l2_object_get_colorspace (v4l2object, &fmt, &cinfo)) {
           gst_v4l2_object_fill_colorimetry_list (&list, &cinfo);
+          /* always add unknown-range variants of all the colorspaces
+           * and let downstream to decide full-range or limited-range */
+          cinfo.range = GST_VIDEO_COLOR_RANGE_UNKNOWN;
+          gst_v4l2_object_fill_colorimetry_list (&list, &cinfo);
+        }
         if (colorspace == V4L2_COLORSPACE_REC709) {
           /* support for full-range variants of colorspaces V4L2_COLORSPACE_REC709
            * (such as Apple's full-range bt709 variant 1:3:5:1) */
@@ -2460,6 +2638,8 @@ gst_v4l2_object_add_colorspace (GstV4l2Object * v4l2object, GstStructure * s,
       }
     }
   }
+
+  gst_v4l2_object_add_hdr_colorimetry (v4l2object, &fmt, &list);
 
   if (gst_value_list_get_size (&list) > 0)
     gst_structure_take_value (s, "colorimetry", &list);
@@ -3169,6 +3349,11 @@ gst_v4l2_object_setup_pool (GstV4l2Object * v4l2object, GstCaps * caps)
   if (!v4l2object->min_buffers)
     gst_v4l2_get_driver_min_buffers (v4l2object);
 
+  /* If max_buffers is not set, the driver either does not support the control or
+     it has not been asked yet via propose_allocation/decide_allocation. */
+  if (v4l2object->max_buffers == 0)
+    gst_v4l2_get_driver_max_buffers (v4l2object);
+
   /* Map the buffers */
   GST_LOG_OBJECT (v4l2object->dbg_obj, "initiating buffer pool");
 
@@ -3454,14 +3639,25 @@ get_v4l2_field_for_info (GstVideoInfo * info)
       GST_VIDEO_INTERLACE_MODE_ALTERNATE)
     return V4L2_FIELD_ALTERNATE;
 
-  switch (GST_VIDEO_INFO_FIELD_ORDER (info)) {
-    case GST_VIDEO_FIELD_ORDER_TOP_FIELD_FIRST:
-      return V4L2_FIELD_INTERLACED_TB;
-    case GST_VIDEO_FIELD_ORDER_BOTTOM_FIELD_FIRST:
-      return V4L2_FIELD_INTERLACED_BT;
-    case GST_VIDEO_FIELD_ORDER_UNKNOWN:
-    default:
-      return V4L2_FIELD_INTERLACED;
+  if (GST_VIDEO_FORMAT_INFO_IS_AFBC (info->finfo)) {
+    switch (GST_VIDEO_INFO_FIELD_ORDER (info)) {
+      case GST_VIDEO_FIELD_ORDER_BOTTOM_FIELD_FIRST:
+        return V4L2_FIELD_SEQ_BT;
+      case GST_VIDEO_FIELD_ORDER_TOP_FIELD_FIRST:
+      case GST_VIDEO_FIELD_ORDER_UNKNOWN:
+      default:
+        return V4L2_FIELD_SEQ_TB;
+    }
+  } else {
+    switch (GST_VIDEO_INFO_FIELD_ORDER (info)) {
+      case GST_VIDEO_FIELD_ORDER_TOP_FIELD_FIRST:
+        return V4L2_FIELD_INTERLACED_TB;
+      case GST_VIDEO_FIELD_ORDER_BOTTOM_FIELD_FIRST:
+        return V4L2_FIELD_INTERLACED_BT;
+      case GST_VIDEO_FIELD_ORDER_UNKNOWN:
+      default:
+        return V4L2_FIELD_INTERLACED;
+    }
   }
 }
 
@@ -3779,7 +3975,10 @@ gst_v4l2_object_set_format_full (GstV4l2Object * v4l2object, GstCaps * caps,
     }
 
     if (GST_VIDEO_INFO_FORMAT (&info) == GST_VIDEO_FORMAT_ENCODED)
-      format.fmt.pix_mp.plane_fmt[0].sizeimage = ENCODED_BUFFER_SIZE;
+      format.fmt.pix_mp.plane_fmt[0].sizeimage = MAX ((width * height),
+          ENCODED_BUFFER_SIZE);
+    if (pixelformat == V4L2_PIX_FMT_VP9 || pixelformat == V4L2_PIX_FMT_AV1)
+      format.fmt.pix_mp.plane_fmt[0].sizeimage *= 2;
   } else {
     gint stride = GST_VIDEO_INFO_PLANE_STRIDE (&info, 0);
 
@@ -3798,7 +3997,7 @@ gst_v4l2_object_set_format_full (GstV4l2Object * v4l2object, GstCaps * caps,
     format.fmt.pix.bytesperline = stride;
 
     if (GST_VIDEO_INFO_FORMAT (&info) == GST_VIDEO_FORMAT_ENCODED)
-      format.fmt.pix.sizeimage = ENCODED_BUFFER_SIZE;
+      format.fmt.pix.sizeimage = MAX ((width * height), ENCODED_BUFFER_SIZE);
   }
 
   GST_DEBUG_OBJECT (v4l2object->dbg_obj, "Desired format is %dx%d, format "
@@ -4205,6 +4404,119 @@ pool_failed:
 }
 
 gboolean
+gst_v4l2_object_update_format (GstV4l2Object * v4l2object, GstCaps * caps,
+    GstV4l2Error * error)
+{
+  gint fd = v4l2object->video_fd;
+  struct v4l2_format format;
+  guint32 pixelformat;
+  struct v4l2_fmtdesc *fmtdesc;
+  GstVideoInfo info;
+  GstVideoAlignment align;
+  gint width, height;
+  gboolean is_mplane;
+
+  GST_DEBUG_OBJECT (v4l2object->dbg_obj, "Updating format to %" GST_PTR_FORMAT,
+      caps);
+
+  g_return_val_if_fail (!v4l2object->skip_try_fmt_probes ||
+      gst_caps_is_writable (caps), FALSE);
+
+  GST_V4L2_CHECK_OPEN (v4l2object);
+  GST_V4L2_CHECK_NOT_ACTIVE (v4l2object);
+
+  is_mplane = V4L2_TYPE_IS_MULTIPLANAR (v4l2object->type);
+
+  gst_video_info_init (&info);
+  gst_video_alignment_reset (&align);
+  v4l2object->transfer = GST_VIDEO_TRANSFER_UNKNOWN;
+
+  if (!gst_v4l2_object_get_caps_info (v4l2object, caps, &fmtdesc, &info))
+    goto invalid_caps;
+
+  width = GST_VIDEO_INFO_WIDTH (&info);
+  height = GST_VIDEO_INFO_FIELD_HEIGHT (&info);
+  /* if caps has no width and height info, use default value */
+  if (V4L2_TYPE_IS_OUTPUT (v4l2object->type) && width == 0 && height == 0) {
+    width = GST_V4L2_DEFAULT_WIDTH;
+    height = GST_V4L2_DEFAULT_HEIGHT;
+  }
+
+  pixelformat = fmtdesc->pixelformat;
+  memset (&format, 0x00, sizeof (struct v4l2_format));
+  format.type = v4l2object->type;
+
+  if (v4l2object->ioctl (fd, VIDIOC_G_FMT, &format) < 0)
+    goto get_fmt_failed;
+
+  if (is_mplane) {
+    format.fmt.pix_mp.pixelformat = pixelformat;
+  } else {
+    format.fmt.pix.pixelformat = pixelformat;
+  }
+
+  if (v4l2object->ioctl (fd, VIDIOC_S_FMT, &format) < 0)
+    goto set_fmt_failed;
+
+  if (format.fmt.pix.pixelformat != pixelformat)
+    goto invalid_pixelformat;
+
+  return TRUE;
+
+  /* ERRORS */
+invalid_caps:
+  {
+    GST_DEBUG_OBJECT (v4l2object->dbg_obj, "can't parse caps %" GST_PTR_FORMAT,
+        caps);
+
+    GST_V4L2_ERROR (error, RESOURCE, SETTINGS,
+        (_("Invalid caps")), ("Can't parse caps %" GST_PTR_FORMAT, caps));
+    return FALSE;
+  }
+get_fmt_failed:
+  {
+    GST_ELEMENT_WARNING (v4l2object->element, RESOURCE, SETTINGS,
+        (_("Video device did not provide format.")), GST_ERROR_SYSTEM);
+    return FALSE;
+  }
+set_fmt_failed:
+  {
+    if (errno == EBUSY) {
+      GST_V4L2_ERROR (error, RESOURCE, BUSY,
+          (_("Device '%s' is busy"), v4l2object->videodev),
+          ("Call to S_FMT failed for %" GST_FOURCC_FORMAT " @ %dx%d: %s",
+              GST_FOURCC_ARGS (pixelformat), width, height,
+              g_strerror (errno)));
+    } else if (errno == EINVAL) {
+      GST_V4L2_ERROR (error, RESOURCE, SETTINGS,
+          (_("Device '%s' has no supported format"), v4l2object->videodev),
+          ("Call to S_FMT failed for %" GST_FOURCC_FORMAT " @ %dx%d: %s",
+              GST_FOURCC_ARGS (pixelformat), width, height,
+              g_strerror (errno)));
+    } else {
+      GST_V4L2_ERROR (error, RESOURCE, FAILED,
+          (_("Device '%s' failed during initialization"),
+              v4l2object->videodev),
+          ("Call to S_FMT failed for %" GST_FOURCC_FORMAT " @ %dx%d: %s",
+              GST_FOURCC_ARGS (pixelformat), width, height,
+              g_strerror (errno)));
+    }
+    return FALSE;
+  }
+invalid_pixelformat:
+  {
+    GST_V4L2_ERROR (error, RESOURCE, SETTINGS,
+        (_("Device '%s' cannot capture in the specified format"),
+            v4l2object->videodev),
+        ("Tried to capture in %" GST_FOURCC_FORMAT
+            ", but device returned format" " %" GST_FOURCC_FORMAT,
+            GST_FOURCC_ARGS (pixelformat),
+            GST_FOURCC_ARGS (format.fmt.pix.pixelformat)));
+    return FALSE;
+  }
+}
+
+gboolean
 gst_v4l2_object_set_format (GstV4l2Object * v4l2object, GstCaps * caps,
     GstV4l2Error * error)
 {
@@ -4302,6 +4614,8 @@ gst_v4l2_object_acquire_format (GstV4l2Object * v4l2object, GstVideoInfo * info)
     case V4L2_FIELD_INTERLACED:
     case V4L2_FIELD_INTERLACED_TB:
     case V4L2_FIELD_INTERLACED_BT:
+    case V4L2_FIELD_SEQ_TB:
+    case V4L2_FIELD_SEQ_BT:
       interlace_mode = GST_VIDEO_INTERLACE_MODE_INTERLEAVED;
       break;
     case V4L2_FIELD_ALTERNATE:
@@ -4380,7 +4694,7 @@ unsupported_format:
  * Returns: %TRUE on success, %FALSE on failure.
  */
 gboolean
-gst_v4l2_object_set_crop (GstV4l2Object * obj, struct v4l2_rect * crop_rect)
+gst_v4l2_object_set_crop (GstV4l2Object * obj, struct v4l2_rect *crop_rect)
 {
   struct v4l2_selection sel = { 0 };
   struct v4l2_crop crop = { 0 };
@@ -4423,6 +4737,57 @@ gst_v4l2_object_set_crop (GstV4l2Object * obj, struct v4l2_rect * crop_rect)
   GST_DEBUG_OBJECT (obj->dbg_obj,
       "Got cropping left %u, top %u, size %ux%u", crop.c.left, crop.c.top,
       crop.c.width, crop.c.height);
+
+  return TRUE;
+}
+
+/**
+ * gst_v4l2_object_set_compose:
+ * @obj: the object
+ * @crop_rect: the region to compose
+ *
+ * Compose the video data to the regions specified in the @rect.
+ *
+ * For capture devices, this scale the image sensor / video stream provided by
+ * the V4L2 device.
+ * For output devices, this scale the memory buffer that GStreamer passed to
+ * the V4L2 device.
+ *
+ * The rect may be modified by the V4L2 device to a region that
+ * fulfills H/W requirements.
+ *
+ * Returns: %TRUE on success, %FALSE on failure.
+ */
+gboolean
+gst_v4l2_object_set_compose (GstV4l2Object * obj, struct v4l2_rect *rect)
+{
+  struct v4l2_selection sel = { 0 };
+
+  GST_V4L2_CHECK_OPEN (obj);
+
+  sel.type = obj->type;
+  sel.target = V4L2_SEL_TGT_COMPOSE;
+  sel.flags = 0;
+  sel.r = *rect;
+
+  GST_DEBUG_OBJECT (obj->dbg_obj,
+      "Desired compose left %u, top %u, size %ux%u", sel.r.left, sel.r.top,
+      sel.r.width, sel.r.height);
+
+  if (obj->ioctl (obj->video_fd, VIDIOC_S_SELECTION, &sel) < 0) {
+    if (errno != ENOTTY && errno != EBUSY) {
+      GST_WARNING_OBJECT (obj->dbg_obj,
+          "Failed to set compose rectangle with VIDIOC_S_SELECTION: %s",
+          g_strerror (errno));
+      return FALSE;
+    }
+  }
+
+  *rect = sel.r;
+
+  GST_DEBUG_OBJECT (obj->dbg_obj,
+      "Got composing left %u, top %u, size %ux%u", sel.r.left, sel.r.top,
+      sel.r.width, sel.r.height);
 
   return TRUE;
 }
@@ -4503,14 +4868,13 @@ gst_v4l2_object_get_crop_rect (GstV4l2Object * obj, guint target,
 }
 
 gboolean
-gst_v4l2_object_get_crop_bounds (GstV4l2Object * obj, struct v4l2_rect * result)
+gst_v4l2_object_get_crop_bounds (GstV4l2Object * obj, struct v4l2_rect *result)
 {
   return gst_v4l2_object_get_crop_rect (obj, V4L2_SEL_TGT_CROP_BOUNDS, result);
 }
 
 gboolean
-gst_v4l2_object_get_crop_default (GstV4l2Object * obj,
-    struct v4l2_rect * result)
+gst_v4l2_object_get_crop_default (GstV4l2Object * obj, struct v4l2_rect *result)
 {
   return gst_v4l2_object_get_crop_rect (obj, V4L2_SEL_TGT_CROP_DEFAULT, result);
 }
@@ -5048,6 +5412,7 @@ gst_v4l2_object_decide_allocation (GstV4l2Object * obj, GstQuery * query)
   can_share_own_pool = (has_video_meta || !obj->need_video_meta);
 
   gst_v4l2_get_driver_min_buffers (obj);
+  gst_v4l2_get_driver_max_buffers (obj);
   /* We can't share our own pool, if it exceed V4L2 capacity */
   if (min + obj->min_buffers + 1 > VIDEO_MAX_FRAME)
     can_share_own_pool = FALSE;
@@ -5141,7 +5506,7 @@ gst_v4l2_object_decide_allocation (GstV4l2Object * obj, GstQuery * query)
           FALSE);
     }
 
-  } else {
+  } else if (obj->info.size <= GST_V4L2_LARGE_BUFFER (obj)) {
     /* In this case we'll have to configure two buffer pool. For our buffer
      * pool, we'll need what the driver one, and one more, so we can dequeu */
     own_min = obj->min_buffers + 1;
@@ -5155,11 +5520,15 @@ gst_v4l2_object_decide_allocation (GstV4l2Object * obj, GstQuery * query)
     /* To import we need the other pool to hold at least own_min */
     if (obj_pool == pool)
       min += own_min;
+  } else {
+    own_min = obj->min_buffers;
+    min = obj->min_buffers;
   }
 
   /* Request a bigger max, if one was suggested but it's too small */
   if (max != 0)
-    max = MAX (min, max);
+    max = CLAMP (max, min, obj->max_buffers);
+  own_min = CLAMP (own_min, min, max);
 
   /* First step, configure our own pool */
   config = gst_buffer_pool_get_config (obj_pool);
