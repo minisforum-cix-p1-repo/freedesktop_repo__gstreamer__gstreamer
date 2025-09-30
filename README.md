@@ -1,0 +1,2 @@
+# freedesktop_repo__gstreamer__gstreamer
+Create freedesktop_repo__gstreamer__gstreamer via api
